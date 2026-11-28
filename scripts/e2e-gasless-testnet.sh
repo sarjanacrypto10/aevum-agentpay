@@ -42,8 +42,11 @@ echo "== building web app =="
 echo "build done"
 
 echo "== starting web app (production) with relayer =="
-(cd web && pnpm start --port 3000 > ../.e2e-logs/gasless-testnet-web.log 2>&1 &)
+# NOTE: do NOT wrap in ( ... & ) — $! is only set in the shell that backgrounds the
+# job; inside parens the job belongs to the subshell and $! is unbound here (set -u).
+cd web && pnpm start --port 3000 > ../.e2e-logs/gasless-testnet-web.log 2>&1 &
 WEB_PID=$!
+cd ..
 trap 'kill $WEB_PID 2>/dev/null || true' EXIT
 for i in $(seq 1 30); do
   if curl -s --max-time 2 -o /dev/null "http://127.0.0.1:3000/api/relay-allowance?chainId=44005"; then break; fi

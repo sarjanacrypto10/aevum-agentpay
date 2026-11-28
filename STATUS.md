@@ -64,3 +64,18 @@ spend caps, revocation, audit trail), platform integration (sponsored tx, scoped
 - Remaining: gasless payment on testnet (anvil only so far); public GitHub repo;
   demo video; live deployment hosting; DoraHacks submit before 11 Dec 15:00 WIB.
 - aevum-deploy-watch cron removed (deploy done).
+
+## Gasless payment on testnet — DONE 28 Nov 2026 ~15:19 WIB
+- Invoice 2 (1 tUSD8 to payee1, grant 0) created on-chain
+  (tx 0x729c93236b24efa4c6b5714939d2bb80e2d9dc431866419b6edafa5930e9f1ce, block 0x420bd1).
+- Owner signed EIP-3009 off-chain (no gas; nonce 0x02b25315a17f44148d5b82303ad25938069306df061ab588b2ec34309b055d42,
+  bound to grant 0 + invoice 2); production web relayer submitted
+  payInvoiceWithAuthorization → relay 200,
+  tx 0x76c6df27de7ac9a26a7e00a0cc04957b773fe3f6b0b0933e91400591ade6bf9f.
+- Verified on-chain: invoice 2 paid true, payee1 2,000,000 (2 tUSD8),
+  grant spent 2,000,000, remaining 3,000,000.
+- Full flow (grant → agent pays → gasless pays) now green on Aevum testnet.
+  Script: scripts/e2e-gasless-testnet.sh (fixed $! bug 15:16 WIB — see below).
+- Lesson: `( ... & )` backgrounds the job INSIDE the subshell, so $! is unbound
+  in the outer shell under `set -u` and the script dies before the CLI runs.
+  Background the server directly (no parens) so $! is set in this shell.
