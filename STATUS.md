@@ -1,0 +1,66 @@
+# AgentPay — "Agent Allowance" for Aevum Builder Challenge #1 — STATUS
+
+Last updated: 2026-11-28 ~04:20 WIB (builder subagent)
+Work dir: `~/workspace/aevum/agentpay/` (copy of qday-io/aevum-starter-kit, NOT the pristine kit at `~/workspace/aevum/kit/`)
+
+## Concept (fixed)
+**Agent Allowance**: an owner grants an AI agent a scoped, capped, expiring allowance to pay
+tUSD8 invoices on Aevum testnet on their behalf. Grant = agent address + per-payment cap +
+total cap + expiry + payee whitelist. Owner can revoke anytime. Every grant/payment/revoke
+emits an auditable event. Gasless payment via EIP-3009 + relayer (kit pattern) so the payer
+needs no gas. NOT an escrow (a "Lamplight Escrow" entry already exists).
+
+Targets the published judging criteria: agentic mechanics, safety (least-privilege, expiry,
+spend caps, revocation, audit trail), platform integration (sponsored tx, scoped keys).
+
+## Milestones
+- [x] Setup: kit copied to `agentpay/`; toolchain node 24 / pnpm 12.23 / forge+cast 1.10.1; kit unit tests 11/11 pass (parent-verified)
+- [x] Kit read: Checkout.sol, Checkout.t.sol, Deploy.s.sol, Makefile, README (docs fetched by parent)
+- [x] RPC status: **ALIVE** (corrected 28 Nov ~12:00 WIB) — `eth_chainId` returns `0xabe5`; the earlier "outage" was the VM's egress sentinel blocking POSTs (HTTP 403), not the RPC. Re-verified 28 Nov ~15:00 WIB.
+- [x] Faucet claim LANDED 28 Nov ~14:54 WIB (user claimed manually from their phone): deployer 1 tQDAY + 5 tUSD8 on-chain.
+- [x] Contracts: `contracts/src/AgentAllowance.sol` written (grant + whitelist + invoice + pay + gasless payWithAuthorization + revoke + audit events). Build passes, **Shanghai-safe** (6 blobs checked).
+- [x] Tests: `contracts/test/AgentAllowance.t.sol` — **26/26 pass** (incl. fuzz); kit Checkout 11/11 still pass; **37/37 total**. Fork tests written (`test/fork/AgentAllowanceFork.t.sol`, real tUSD8 via `deal`) — unrunnable until RPC is back.
+- [x] Deploy script: `contracts/script/DeployAllowance.s.sol` + Makefile targets `deploy-allowance-local/fork/aevum`.
+- [x] Test wallets generated (fresh, test-only, 0600 JSON in `~/workspace/aevum/keys/`, OUTSIDE the repo): owner 0x2e3c170581447Ba90AB5dbe32962D0919a4446Fd, agent 0x209A76992142BD3f495De835D2cC2f90F6461e6B, payee1 0xeA126D5e19CE2d573e7b004E43885d9B4A41dd72, payee2 0x588B978334096C848bCDc1F7b38189ad809EB145. Private keys NEVER in the repo, never in chat.
+- [x] Local E2E on anvil (grant → approve → invoice → agent pays) — **PASSED 28 Nov ~03:55 WIB** via `scripts/e2e-anvil.sh`: payee +5.000000 tUSD8, owner 995.000000, spent 5.000000, remaining 20.000000, invoice paid=true. (Two script bugs fixed en route: broadcast-JSON parsing + wrong anvil keys from memory — keys now taken from anvil's own log.)
+- [x] Web UI — **DONE 28 Nov ~04:10 WIB**: `web/src/app/allowance/page.tsx` (create grant with approve-exact-total-cap, grants list, register invoice, pay as agent, sign & pay gasless, revoke; activity feed with explorer links), `web/src/app/api/relay-allowance/route.ts` (gasless relay mirroring Checkout relay rails: own-allowance check, signer-must-be-owner, active-grant check, simulate-first, rate limits + daily cap), `allowanceAbi` in `packages/aevum/src/contracts.ts`, `AllowanceAuthorization` + `allowanceTypedData` in `packages/aevum/src/eip3009.ts`, `allowance` network + env vars in `web/src/lib/env.ts` + `web/.env.example`, Allowance nav link + "AgentPay · Aevum" brand in Header. Relay availability queried live (`GET /api/relay-allowance`) and the gasless button is disabled with a tooltip when the relayer is off. `pnpm -r typecheck` clean; `pnpm build` succeeds (9 routes, `/allowance` + `/api/relay-allowance` present).
+- [x] Agent script — **DONE 28 Nov ~04:15 WIB**: `examples/src/agent-pay.ts` (`pnpm example agent-pay`, optional `POLL_SECONDS=60` watch mode). Watches `InvoiceCreated` events under grants it serves, skips revoked/expired/over-cap invoices, simulates then pays. **E2E PASSED on anvil** via `scripts/e2e-agent.sh`: agent paid 5 tUSD8 by itself, payee 0 → 5,000,000, grant spent 5,000,000.
+- [x] Gasless E2E — **PASSED 28 Nov ~04:30 WIB** via `scripts/e2e-gasless.sh` (production web app + anvil relayer): relay status `{"enabled":true,"relayer":"0x90F79bf6EB2c4f870365E785982E1f101E93b906"}`, allowance page 200, owner signed EIP-3009 for grant 0, relay responded 200 with tx `0xe24ad1bca108991176413fc3ed2a74d87a5610aecbd7434518b6ca6adae019b7`, invoice paid on-chain, payee 5,000,000. Two fixes en route: (1) a one-off tsx sign script placed outside any package resolved the WRONG `@aevum-kit/aevum` (the kit's, which has no `allowanceAbi`) — replaced with a proper example `examples/src/pay-allowance-gasless.ts` (`pnpm example pay-allowance-gasless`, env-driven, verifies payment on-chain after relaying); (2) fork-test import path was wrong (`../src/` from `test/fork/` → `test/src/`, never compiled) — fixed to `../../src/AgentAllowance.sol`; `make build` + `make test` now green (37/37). Note: the first gasless run was killed by a session cleanup with no output (its `| tail` pipe swallowed the stream) — logs now go to `.e2e-logs/` (gitignored), not /tmp, and curls have `--max-time`.
+- [x] README — **DONE 28 Nov ~04:20 WIB**: problem, architecture diagram, safety table, quickstart, local/fork/testnet deploy, deployments table (testnet TBD), tech, licenses/credits.
+- [x] Demo script — **DONE 28 Nov ~04:20 WIB**: `demo.md` (10-min judge walkthrough: automated flows + UI steps + break-it tests + testnet steps).
+- [x] Testnet deploy + end-to-end on-chain flow — **DEPLOYED 28 Nov ~14:57 WIB**: AgentAllowance `0x5e5ae880aa0ca6f25859322126d0fd1db327958d` (deploy tx `0x3ed4cc1dd5fa4b5ad805d8ec77d4d85b74039e9e6f833be5cdb905430e037b95`, block 4,328,108). Full E2E green via `scripts/e2e-testnet.sh` (grant → agent pays 1 tUSD8; agent-pay tx `0xa1412722601cd4e25a583b1709abafb7dcd0a2efab6dc55a9f566fa07bb098c8`). Re-verified on-chain by the 15:00 WIB watch run (contract code present, both receipts status 0x1). Watch job removed. Remaining: gasless on testnet (anvil only), public GitHub repo, demo video, DoraHacks submit before 11 Dec 15:00 WIB.
+
+## Blockers
+1. ~~Aevum testnet RPC unreachable from this VM~~ — resolved: RPC alive, egress approvals cleared.
+2. ~~Testnet funds~~ — resolved: Discord faucet claim landed 28 Nov ~14:54 WIB (deployer 1 tQDAY + 5 tUSD8; after deploy+E2E: ~0.948 tQDAY, 4 tUSD8).
+
+## Key facts
+- Deadline: submissions close 11 Dec 2026 08:00 UTC (15:00 WIB). Judging 12–14 Dec, Demo Day 15 Dec.
+- Registration: DONE (solo, airdroofito). 572 hackers listed; Builds tab shows no public builds.
+- Judging: 7 criteria, NO weights published (UX, demo clarity, docs, innovation, technical
+  quality/platform integration incl. smart accounts/scoped session keys/sponsored tx/ERC-8004,
+  real-world utility, safety/trust incl. least-privilege/expiry/spend caps/revocation).
+- Submission needs: public GitHub repo + demo video + live deployment + docs.
+- Network: chain 44005, RPC https://rpc-test.qday.info, explorer https://explorer-test.qday.info,
+  tUSD8 0x456569838f1d43009A91ebA4263147Afd7233483 (6 decimals, EIP-2612 + EIP-3009, domain name "tUSD8" v2).
+- EVM Shanghai only. Explorer contract verification does NOT work yet — record addresses + exact commit + tx hashes in README.
+
+## Testnet deploy — DONE 28 Nov 2026 ~14:57 WIB
+- Faucet claim landed via the user's manual Discord join: deployer 0x2e3c170581447Ba90AB5dbe32962D0919a4446Fd
+  now holds 1 tQDAY + 5 tUSD8 (verified on-chain 14:54 WIB).
+- AgentAllowance deployed to Aevum testnet (chain 44005):
+  contract 0x5e5ae880aa0ca6f25859322126d0fd1db327958d,
+  deploy tx 0x3ed4cc1dd5fa4b5ad805d8ec77d4d85b74039e9e6f833be5cdb905430e037b95 (block 4,328,108),
+  verified on explorer (creator = deployer). Deploy cmd: scripts/e2e-testnet.sh (forge script, --legacy).
+- Full on-chain E2E green (scripts/e2e-testnet.sh): fund agent 0.05 tQDAY
+  (0x8682d8c097576996fd30d2c80eb4877ac1906aab92b4a523f03e702767faae40) → approve 5 tUSD8
+  (0xf43a6e61870e1832f24989e65455f8f2122c9d8b2b1a8c298956a4fec3b2f76c) → grant 0
+  (agent 0x209A76992142BD3f495De835D2cC2f90F6461e6B, per-cap 2, total-cap 5, payee1, 7-day expiry)
+  (0x32ead5e8693998d95282bb6cc3577ec09b661b849945fbd76ef7ec3c00886a21) → invoice 1 tUSD8
+  (0x5e35dcc17c020778ef740bb6374eaead6c0710f4a87d2eba8a01ac7006519d11) → agent pays
+  (0xa1412722601cd4e25a583b1709abafb7dcd0a2efab6dc55a9f566fa07bb098c8).
+  Verified: payee1 1,000,000 (1 tUSD8), owner 4,000,000, grant spent 1,000,000,
+  grant remaining 4,000,000, invoice paid true.
+- Remaining: gasless payment on testnet (anvil only so far); public GitHub repo;
+  demo video; live deployment hosting; DoraHacks submit before 11 Dec 15:00 WIB.
+- aevum-deploy-watch cron removed (deploy done).
