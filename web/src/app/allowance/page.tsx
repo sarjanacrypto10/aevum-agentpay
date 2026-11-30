@@ -1,6 +1,7 @@
 "use client";
 
 import {
+  addressUrl,
   allowanceAbi,
   allowanceTypedData,
   authorizationWindow,
@@ -12,7 +13,7 @@ import {
 import { useQuery } from "@tanstack/react-query";
 import Link from "next/link";
 import { useState } from "react";
-import { formatUnits, getAbiItem, isAddress, parseUnits, type Address, type Hash, type Hex, type PublicClient } from "viem";
+import { decodeEventLog, formatUnits, getAbiItem, isAddress, parseUnits, type Address, type Hash, type Hex, type PublicClient } from "viem";
 import { useAccount, useConfig, usePublicClient, useReadContract } from "wagmi";
 import { readContract, signTypedData, simulateContract, waitForTransactionReceipt, writeContract } from "wagmi/actions";
 import { useNetwork } from "@/lib/network";
@@ -121,47 +122,160 @@ export default function AllowancePage() {
     },
   });
 
-  // ---------- invoices (from events, ground-truthed by invoiceOf) ----------
+  // ---------- invoices ----------
+  // Order ids are random bytes32 (newOrderId = keccak256(random)), so invoices
+  // cannot be enumerated by probing invoiceOf — they must be discovered from
+  // InvoiceCreated events, then ground-truthed by invoiceOf (paid status,
+  // paidBy). Discovery is fastest-first:
+  //   1. The explorer's logs API: one call returns the whole history.
+  //   2. Fallback: eth_getLogs from the deploy block, in 1,000-block chunks
+  //      (Aevum's per-call limit), several ranges scanned in parallel, with
+  //      progress. Slow — the range is ~218k blocks — but complete.
+  // The env deploy block is the block the deploy script saw, which is 32 blocks
+  // AFTER the contract was actually created (4328108 vs 4328076); invoice 1 was
+  // created at 4328096, so the scan starts one chunk earlier or it would miss it.
+  const [invoiceProgress, setInvoiceProgress] = useState(0);
+  const [invoiceSource, setInvoiceSource] = useState<"explorer" | "rpc" | null>(null);
+
   const invoices = useQuery({
     queryKey: ["allowance-invoices", appChain.id, allowanceAddress],
     enabled: Boolean(client && allowanceAddress),
+    retry: false,
+    staleTime: 60_000,
     queryFn: async (): Promise<InvoiceView[]> => {
       const head = await client!.getBlockNumber();
-      const from = head > 20_000n ? head - 20_000n + 1n : 0n;
-      if (net.deployBlock !== undefined && net.deployBlock > from) {
-        // deployBlock is shared with Checkout; allowance may be newer, so keep the window.
+      const from = net.deployBlock !== undefined ? (net.deployBlock > 1000n ? net.deployBlock - 1000n : 0n) : 0n;
+      const createdEvent = getAbiItem({ abi: allowanceAbi, name: "InvoiceCreated" });
+      const paidEvent = getAbiItem({ abi: allowanceAbi, name: "InvoicePaid" });
+      setInvoiceProgress(0);
+      setInvoiceSource(null);
+
+      type FoundCreated = { grantId: bigint; orderId: Hex; payee: Address; amount: bigint; memo: string; blockNumber: bigint; transactionHash: Hash };
+      type FoundPaid = { grantId: bigint; orderId: Hex; blockNumber: bigint; transactionHash: Hash };
+      let created: FoundCreated[] = [];
+      let paid: FoundPaid[] = [];
+
+      // Path 1: the explorer's log index (one call, whole history).
+      const explorerBase = hasExplorer ? appChain.blockExplorers?.default.url : undefined;
+      let viaExplorer = false;
+      if (explorerBase) {
+        try {
+          const ctrl = new AbortController();
+          const timer = setTimeout(() => ctrl.abort(), 25_000);
+          try {
+            type ExplorerLog = { block_number: number; transaction_hash: string; topics: string[] | null; data: string };
+            const items: ExplorerLog[] = [];
+            let url: string | null = `${explorerBase}/api/v2/addresses/${allowanceAddress}/logs`;
+            for (let page = 0; page < 10 && url; page++) {
+              const res = await fetch(url, { signal: ctrl.signal });
+              if (!res.ok) throw new Error(`Explorer log index answered HTTP ${res.status}`);
+              const data = (await res.json()) as { items?: ExplorerLog[]; next_page_params?: Record<string, string | number> | null };
+              items.push(...(data.items ?? []));
+              const next = data.next_page_params;
+              if (!next) break;
+              const qs = new URLSearchParams();
+              Object.entries(next).forEach(([k, v]) => qs.set(k, String(v)));
+              url = `${explorerBase}/api/v2/addresses/${allowanceAddress}/logs?${qs.toString()}`;
+            }
+            for (const item of items) {
+              const topics = item.topics ?? [];
+              if (topics.length === 0 || !item.data) continue;
+              let decoded;
+              try {
+                decoded = decodeEventLog({ abi: allowanceAbi, data: item.data as Hex, topics: topics as unknown as [Hex, ...Hex[]] });
+              } catch {
+                continue; // Not one of this contract's events (grants, payees…).
+              }
+              if (decoded.eventName === "InvoiceCreated") {
+                const a = decoded.args as unknown as { grantId: bigint; orderId: Hex; payee: Address; amount: bigint; memo: string };
+                created.push({ grantId: a.grantId, orderId: a.orderId, payee: a.payee, amount: a.amount, memo: a.memo ?? "", blockNumber: BigInt(item.block_number), transactionHash: item.transaction_hash as Hash });
+              } else if (decoded.eventName === "InvoicePaid") {
+                const a = decoded.args as unknown as { grantId: bigint; orderId: Hex };
+                paid.push({ grantId: a.grantId, orderId: a.orderId, blockNumber: BigInt(item.block_number), transactionHash: item.transaction_hash as Hash });
+              }
+            }
+            viaExplorer = true;
+          } finally {
+            clearTimeout(timer);
+          }
+        } catch {
+          // Explorer index unreachable or too slow — fall through to the RPC scan.
+          created = [];
+          paid = [];
+        }
       }
-      const created = await getLogsChunked(client!, {
-        address: allowanceAddress!,
-        event: getAbiItem({ abi: allowanceAbi, name: "InvoiceCreated" }),
-        fromBlock: from, toBlock: head,
-      });
-      const paidLogs = await getLogsChunked(client!, {
-        address: allowanceAddress!,
-        event: getAbiItem({ abi: allowanceAbi, name: "InvoicePaid" }),
-        fromBlock: from, toBlock: head,
-      });
+
+      // Path 2: scan eth_getLogs from the deploy block (Aevum: max 1,000 blocks
+      // per call). Ranges run in parallel so the ~218k-block history finishes
+      // in ~a minute instead of ~seven; progress is honest, not a spinner.
+      if (!viaExplorer) {
+        setInvoiceSource("rpc");
+        const totalBlocks = head >= from ? head - from + 1n : 0n;
+        const grandTotal = totalBlocks * 2n;
+        const doneByKey = new Map<string, bigint>();
+        const report = (key: string, done: bigint) => {
+          doneByKey.set(key, done);
+          let sum = 0n;
+          doneByKey.forEach((v) => (sum += v));
+          setInvoiceProgress(grandTotal > 0n ? Number((sum * 100n) / grandTotal) : 100);
+        };
+        const PARTITIONS = 8n;
+        const segSize = totalBlocks > 0n ? (totalBlocks + PARTITIONS - 1n) / PARTITIONS : 0n;
+        const jobs: Promise<{ c: FoundCreated[]; p: FoundPaid[] }>[] = [];
+        for (let s = 0n; s < PARTITIONS; s++) {
+          const segFrom = from + s * segSize;
+          if (segFrom > head) break;
+          const segTo = segFrom + segSize - 1n > head ? head : segFrom + segSize - 1n;
+          const key = Number(s);
+          jobs.push((async () => {
+            const c = await getLogsChunked(client!, {
+              address: allowanceAddress!,
+              event: createdEvent,
+              fromBlock: segFrom, toBlock: segTo,
+              onProgress: (done) => report(`${key}:c`, done),
+            });
+            const p = await getLogsChunked(client!, {
+              address: allowanceAddress!,
+              event: paidEvent,
+              fromBlock: segFrom, toBlock: segTo,
+              onProgress: (done) => report(`${key}:p`, done),
+            });
+            return {
+              c: c.map((l) => ({ grantId: l.args.grantId!, orderId: l.args.orderId!, payee: l.args.payee!, amount: l.args.amount!, memo: l.args.memo ?? "", blockNumber: l.blockNumber!, transactionHash: l.transactionHash! })),
+              p: p.map((l) => ({ grantId: l.args.grantId!, orderId: l.args.orderId!, blockNumber: l.blockNumber!, transactionHash: l.transactionHash! })),
+            };
+          })());
+        }
+        const parts = await Promise.all(jobs);
+        created = parts.flatMap((x) => x.c);
+        paid = parts.flatMap((x) => x.p);
+        setInvoiceProgress(100);
+      }
+
       const paidByTx = new Map<string, { tx: Hash; block: bigint }>();
-      for (const l of paidLogs) {
-        if (l.args.orderId) paidByTx.set(`${l.args.grantId}:${l.args.orderId}`, { tx: l.transactionHash!, block: l.blockNumber! });
+      for (const l of paid) {
+        paidByTx.set(`${l.grantId}:${l.orderId}`, { tx: l.transactionHash, block: l.blockNumber });
       }
       const out: InvoiceView[] = [];
       for (const l of created) {
-        const grantId = l.args.grantId!;
-        const orderId = l.args.orderId!;
         const inv = await readContract(config, {
-          address: allowanceAddress!, abi: allowanceAbi, functionName: "invoiceOf", args: [grantId, orderId], chainId: appChain.id,
+          address: allowanceAddress!, abi: allowanceAbi, functionName: "invoiceOf", args: [l.grantId, l.orderId], chainId: appChain.id,
         });
-        const paid = paidByTx.get(`${grantId}:${orderId}`);
+        const p = paidByTx.get(`${l.grantId}:${l.orderId}`);
         out.push({
-          grantId, orderId,
-          payee: l.args.payee!, amount: l.args.amount!, memo: l.args.memo ?? "",
+          grantId: l.grantId, orderId: l.orderId,
+          payee: l.payee, amount: l.amount, memo: l.memo,
           paid: inv.paid, paidBy: inv.paid ? inv.paidBy : null,
-          txHash: paid?.tx ?? l.transactionHash ?? null,
-          blockNumber: paid?.block ?? l.blockNumber ?? null,
+          txHash: p?.tx ?? l.transactionHash ?? null,
+          blockNumber: p?.block ?? l.blockNumber ?? null,
         });
       }
-      return out.reverse();
+      out.sort((a, b) => {
+        const ab = a.blockNumber ?? 0n;
+        const bb = b.blockNumber ?? 0n;
+        return bb > ab ? 1 : bb < ab ? -1 : 0;
+      });
+      return out;
     },
   });
 
@@ -425,12 +539,119 @@ export default function AllowancePage() {
                   </div>
                 </li>
               </ol>
-              <p className="fine">
-                Contract: <span className="mono">{short(allowanceAddress)}</span> on {net.label} · token{" "}
-                <span className="mono">{tokenAddress ? short(tokenAddress) : "—"}</span>
+              <p className="fine" style={{ overflowWrap: "anywhere" }}>
+                Contract:{" "}
+                {hasExplorer ? (
+                  <a href={addressUrl(allowanceAddress)} target="_blank" rel="noreferrer" className="mono">
+                    {allowanceAddress}
+                  </a>
+                ) : (
+                  <span className="mono">{allowanceAddress}</span>
+                )}{" "}
+                on {net.label} · token{" "}
+                {tokenAddress ? (
+                  hasExplorer ? (
+                    <a href={addressUrl(tokenAddress)} target="_blank" rel="noreferrer" className="mono">
+                      {tokenAddress}
+                    </a>
+                  ) : (
+                    <span className="mono">{tokenAddress}</span>
+                  )
+                ) : (
+                  "—"
+                )}
               </p>
             </section>
           </div>
+
+          <h2 style={{ margin: "28px 0 12px" }}>Invoices</h2>
+          <p className="fine" style={{ marginTop: 0 }}>
+            Every invoice registered under any grant — the invoices an agent is allowed to pay. Invoices are
+            registered by the grant owner and paid by the agent: connect the owner wallet to register one, or
+            the agent wallet to pay.
+          </p>
+          {invoices.isPending && (
+            <div aria-live="polite">
+              <p className="empty" style={{ paddingBottom: 8 }}>
+                Loading invoices…{invoiceSource === "rpc" ? " scanning on-chain events from the deploy block" : ""}
+              </p>
+              {invoiceSource === "rpc" && (
+                <>
+                  <div className="progress" role="progressbar" aria-valuenow={invoiceProgress} aria-valuemin={0} aria-valuemax={100} style={{ maxWidth: 480, margin: "0 auto" }}>
+                    <span style={{ width: `${invoiceProgress}%` }} />
+                  </div>
+                  <p className="fine" style={{ textAlign: "center", marginTop: 8 }}>
+                    {invoiceProgress}% — reading 1,000 blocks at a time (Aevum&apos;s getLogs limit)
+                  </p>
+                </>
+              )}
+            </div>
+          )}
+          {invoices.error && (
+            <p className="empty">
+              Couldn&apos;t load invoices: {(invoices.error as Error).message}{" "}
+              <button type="button" className="btn small secondary" onClick={refresh} disabled={Boolean(busy)}>
+                Retry
+              </button>
+            </p>
+          )}
+          {invoices.data && invoices.data.length === 0 && (
+            <p className="empty">No invoices yet. The owner registers one under a grant below.</p>
+          )}
+          {invoices.data && invoices.data.length > 0 && (
+            <div className="table-wrap">
+              <table className="data">
+                <thead>
+                  <tr>
+                    <th>Grant</th>
+                    <th>Invoice</th>
+                    <th>Payee</th>
+                    <th className="right">Amount</th>
+                    <th>Status</th>
+                    <th>Tx</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {invoices.data.map((inv) => (
+                    <tr key={`${inv.grantId}-${inv.orderId}`}>
+                      <td className="mono">#{inv.grantId.toString()}</td>
+                      <td className="mono">{orderLabel(inv.orderId)}{inv.memo ? ` · ${inv.memo}` : ""}</td>
+                      <td className="mono">
+                        {hasExplorer ? (
+                          <a href={addressUrl(inv.payee)} target="_blank" rel="noreferrer">{short(inv.payee)}</a>
+                        ) : (
+                          short(inv.payee)
+                        )}
+                      </td>
+                      <td className="right num">{fmt(inv.amount, decimals)} tUSD8</td>
+                      <td>{inv.paid ? "Paid" : "Unpaid"}</td>
+                      <td>
+                        {inv.paid && inv.txHash && hasExplorer ? (
+                          <a href={txUrl(inv.txHash)} target="_blank" rel="noreferrer">Tx</a>
+                        ) : inv.paid ? (
+                          <span className="fine">paid</span>
+                        ) : (
+                          "—"
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+          {invoices.data && invoices.data.length > 0 && (
+            <p className="fine" style={{ marginTop: 8 }}>
+              To pay an unpaid invoice, open its grant below — the agent pays there, or the owner signs once
+              and the relayer submits it gaslessly.
+            </p>
+          )}
+          <p className="fine" style={{ marginTop: 8 }}>
+            Invoices are discovered from <code>InvoiceCreated</code> / <code>InvoicePaid</code> events — via
+            the explorer&apos;s log index when it answers, otherwise by scanning from the deploy block in
+            1,000-block chunks — and every invoice is ground-truthed against the contract before it is shown.{" "}
+            <button type="button" className="btn small secondary" onClick={refresh} disabled={Boolean(busy)}>Refresh</button>
+          </p>
 
           <h2 style={{ margin: "28px 0 12px" }}>Grants</h2>
           {grants.isPending && <p className="empty">Loading grants…</p>}
@@ -457,13 +678,40 @@ export default function AllowancePage() {
                 </div>
                 <dl className="kv" style={{ fontSize: 13 }}>
                   <dt>Owner</dt>
-                  <dd className="mono">{short(g.owner)}{isOwner ? " (you)" : ""}</dd>
+                  <dd className="mono">
+                    {hasExplorer ? (
+                      <a href={addressUrl(g.owner)} target="_blank" rel="noreferrer">{short(g.owner)}</a>
+                    ) : (
+                      short(g.owner)
+                    )}
+                    {isOwner ? " (you)" : ""}
+                  </dd>
                   <dt>Agent</dt>
-                  <dd className="mono">{short(g.agent)}{isAgent ? " (you)" : ""}</dd>
+                  <dd className="mono">
+                    {hasExplorer ? (
+                      <a href={addressUrl(g.agent)} target="_blank" rel="noreferrer">{short(g.agent)}</a>
+                    ) : (
+                      short(g.agent)
+                    )}
+                    {isAgent ? " (you)" : ""}
+                  </dd>
                   <dt>Per-payment cap</dt>
                   <dd>{fmt(g.perPaymentCap, decimals)} tUSD8</dd>
                   <dt>Payees</dt>
-                  <dd className="mono">{g.payees.map((p) => short(p)).join(", ") || "—"}</dd>
+                  <dd className="mono">
+                    {g.payees.length === 0
+                      ? "—"
+                      : g.payees.map((p, i) => (
+                          <span key={p}>
+                            {i > 0 ? ", " : ""}
+                            {hasExplorer ? (
+                              <a href={addressUrl(p)} target="_blank" rel="noreferrer">{short(p)}</a>
+                            ) : (
+                              short(p)
+                            )}
+                          </span>
+                        ))}
+                  </dd>
                 </dl>
 
                 {isOwner && g.active && (
@@ -512,7 +760,13 @@ export default function AllowancePage() {
                         {grantInvoices.map((inv) => (
                           <tr key={`${inv.grantId}-${inv.orderId}`}>
                             <td className="mono">{orderLabel(inv.orderId)}{inv.memo ? ` · ${inv.memo}` : ""}</td>
-                            <td className="mono">{short(inv.payee)}</td>
+                            <td className="mono">
+                              {hasExplorer ? (
+                                <a href={addressUrl(inv.payee)} target="_blank" rel="noreferrer">{short(inv.payee)}</a>
+                              ) : (
+                                short(inv.payee)
+                              )}
+                            </td>
                             <td className="right num">{fmt(inv.amount, decimals)} tUSD8</td>
                             <td>{inv.paid ? "Paid" : "Unpaid"}</td>
                             <td style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
@@ -543,15 +797,13 @@ export default function AllowancePage() {
                     </table>
                   </div>
                 )}
-                {grantInvoices.length === 0 && <p className="fine">No invoices under this grant yet.</p>}
+                {invoices.isPending && <p className="fine">Loading invoices…</p>}
+                {invoices.error && <p className="fine">Invoices couldn&apos;t be loaded — see the Invoices section above.</p>}
+                {invoices.data && grantInvoices.length === 0 && <p className="fine">No invoices under this grant yet.</p>}
               </section>
             );
           })}
 
-          <p className="fine" style={{ marginTop: 8 }}>
-            Invoices are read from <code>InvoiceCreated</code> / <code>InvoicePaid</code> events (last 20k blocks) — the same audit trail a judge can read on the explorer.{" "}
-            <button type="button" className="btn small secondary" onClick={refresh} disabled={Boolean(busy)}>Refresh</button>
-          </p>
           <p className="fine">
             Prefer the command line? <code>pnpm example agent-pay</code> runs the agent loop: it watches for unpaid invoices under grants it serves and pays them.
           </p>
