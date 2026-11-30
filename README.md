@@ -7,6 +7,11 @@ AgentPay is an entry for the [Aevum Builder Challenge #1](https://dorahacks.io/h
 tUSD8 invoices on the Aevum testnet on their behalf — with the owner able to revoke at any time and
 every step recorded as an on-chain event.
 
+**Live deployment:** https://aevum-agentpay-sarjanacrypto10.vercel.app — the web UI is live on
+Vercel (production, public, no login wall). Try `/allowance` (grant 0 reads spent 2.0 / 5.0 tUSD8
+live from the chain) and `GET /api/relay-allowance` (gasless relay enabled, relayer
+`0xd5eBe65AEA26cBb23905678919cA479E18A73Ce7`).
+
 ## The problem
 
 AI agents are starting to move money. The usual ways to let one pay for you are both bad:
@@ -178,6 +183,11 @@ instead of a verification link.
 | --- | --- | --- | --- |
 | Aevum testnet (44005) | `0x5e5ae880aa0ca6f25859322126d0fd1db327958d` | tUSD8 `0x456569838f1d43009A91ebA4263147Afd7233483` | **DEPLOYED 28 Nov 2026 ~14:57 WIB** — deploy tx `0x3ed4cc1dd5fa4b5ad805d8ec77d4d85b74039e9e6f833be5cdb905430e037b95` (block 4,328,108), verified on [explorer](https://explorer-test.qday.info/address/0x5e5ae880aa0ca6f25859322126d0fd1db327958d). E2E green on-chain (grant → agent pays 1 tUSD8; payee 1,000,000, spent 1,000,000, paid true). Agent-pay tx `0xa1412722601cd4e25a583b1709abafb7dcd0a2efab6dc55a9f566fa07bb098c8`; grant tx `0x32ead5e8693998d95282bb6cc3577ec09b661b849945fbd76ef7ec3c00886a21`; invoice tx `0x5e35dcc17c020778ef740bb6374eaead6c0710f4a87d2eba8a01ac7006519d11`. Gasless payment on testnet DONE 28 Nov ~15:19 WIB — EIP-3009 + relayer, tx `0x76c6df27de7ac9a26a7e00a0cc04957b773fe3f6b0b0933e91400591ade6bf9f` (invoice 2 paid, payee 2.0 tUSD8). No git repo yet — commit n/a. |
 | Local anvil (31337, ephemeral) | `0x9fE46736679d2D9a65F0992F2272dE9f3c7fa6e0` | MockUSD8 `0x5FbDB2315678afecb367f032d93F642f64180aa3` | Verified by `scripts/e2e-anvil.sh` (fresh anvil each run; addresses are deterministic). |
+
+**Web UI — LIVE 1 Dec 2026 ~03:36 WIB:** https://aevum-agentpay-sarjanacrypto10.vercel.app
+(Vercel, production, public — no login wall). Verified live: `GET /api/relay-allowance` returns
+`enabled: true` with relayer `0xd5eBe65AEA26cBb23905678919cA479E18A73Ce7` (funded 0.05 tQDAY);
+`/allowance` loads grant 0 from the chain (spent 2.0 / 5.0 tUSD8, remaining 3.0).
 
 ## Roadmap
 
