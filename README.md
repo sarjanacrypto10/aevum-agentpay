@@ -179,6 +179,38 @@ instead of a verification link.
 | Aevum testnet (44005) | `0x5e5ae880aa0ca6f25859322126d0fd1db327958d` | tUSD8 `0x456569838f1d43009A91ebA4263147Afd7233483` | **DEPLOYED 28 Nov 2026 ~14:57 WIB** — deploy tx `0x3ed4cc1dd5fa4b5ad805d8ec77d4d85b74039e9e6f833be5cdb905430e037b95` (block 4,328,108), verified on [explorer](https://explorer-test.qday.info/address/0x5e5ae880aa0ca6f25859322126d0fd1db327958d). E2E green on-chain (grant → agent pays 1 tUSD8; payee 1,000,000, spent 1,000,000, paid true). Agent-pay tx `0xa1412722601cd4e25a583b1709abafb7dcd0a2efab6dc55a9f566fa07bb098c8`; grant tx `0x32ead5e8693998d95282bb6cc3577ec09b661b849945fbd76ef7ec3c00886a21`; invoice tx `0x5e35dcc17c020778ef740bb6374eaead6c0710f4a87d2eba8a01ac7006519d11`. Gasless payment on testnet DONE 28 Nov ~15:19 WIB — EIP-3009 + relayer, tx `0x76c6df27de7ac9a26a7e00a0cc04957b773fe3f6b0b0933e91400591ade6bf9f` (invoice 2 paid, payee 2.0 tUSD8). No git repo yet — commit n/a. |
 | Local anvil (31337, ephemeral) | `0x9fE46736679d2D9a65F0992F2272dE9f3c7fa6e0` | MockUSD8 `0x5FbDB2315678afecb367f032d93F642f64180aa3` | Verified by `scripts/e2e-anvil.sh` (fresh anvil each run; addresses are deterministic). |
 
+## Roadmap
+
+### Near-term (before Demo Day, 15 Dec)
+- Security review of `AgentAllowance.sol` (internal + external review) and a public audit
+  report before any mainnet use.
+- Multi-payee batching: pay several invoices from one grant in a single transaction.
+- ERC-8004 agent identity: register agents by verifiable on-chain identity instead of raw
+  addresses.
+- Shared rate-limit store (Redis/Upstash) for the relayer, so limits survive serverless
+  cold starts (today they live in process memory).
+
+### Mid-term (future — not built yet)
+- Recurring subscriptions: allowances that auto-renew each billing period with monthly caps.
+- Multi-chain: the same allowance primitive on other EVM networks.
+- Merchant dashboard + invoicing API for teams running many agents.
+
+> Mainnet items above are future work. Today AgentPay runs only on the Aevum testnet with
+> test tokens (tUSD8 / tQDAY).
+
+## Business model
+
+- **Who pays:** merchants and agent operators who want agents to pay invoices without
+  handing over wallet keys.
+- **How:** a small service fee on gasless (relayed) payments — charged only when value moves,
+  as a share of the settled invoice or a flat fee per payment. Creating grants and invoices
+  stays free.
+- **Team tier (optional SaaS):** multi-agent management, higher relayer limits, audit exports
+  and priority support for teams.
+- **Why it works:** the allowance primitive is the moat — scoped, capped, revocable
+  enforcement happens on-chain, so the product is trust-minimized rather than a custodial
+  promise. Fees scale with settled volume, not with seats.
+
 ## Demo
 
 See [demo.md](demo.md) — a 10-minute script: grant, invoice, agent pays, gasless payment,

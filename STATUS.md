@@ -65,6 +65,14 @@ spend caps, revocation, audit trail), platform integration (sponsored tx, scoped
   demo video; live deployment hosting; DoraHacks submit before 11 Dec 15:00 WIB.
 - aevum-deploy-watch cron removed (deploy done).
 
+## Live deployment (Vercel) — 1 Dec 2026 ~03:00 WIB — BLOCKED on Vercel auth
+- Production build VERIFIED locally: `pnpm --filter web build` passes (Next.js 16.4.3, 9 routes incl. `/allowance` + `/api/relay-allowance`).
+- `web/vercel.json` added (Root Directory = `web`; install/build run from the pnpm workspace root).
+- Fresh relayer wallet generated (test-only, 0600 `~/workspace/aevum/keys/relayer.json`): 0xd5eBe65AEA26cBb23905678919cA479E18A73Ce7 — funded with 0.05 tQDAY from the deployer (tx 0x6800fd5f306ef97cb91f31fa36f832dad6cd94c64aea3e62454ea6746dca9b62, block 4,541,640, success). Set as server-only `RELAYER_PRIVATE_KEY` in Vercel (never in the repo).
+- Vercel env vars needed (Production): NEXT_PUBLIC_NETWORKS=aevum; NEXT_PUBLIC_ALLOWANCE_AEVUM=0x5e5ae880aa0ca6f25859322126d0fd1db327958d; NEXT_PUBLIC_DEPLOY_BLOCK_AEVUM=4328108; NEXT_PUBLIC_REPO_URL=https://github.com/sarjanacrypto10/aevum-agentpay; TRUSTED_IP_HEADER=x-vercel-forwarded-for; RELAYER_PRIVATE_KEY (server-only). No NEXT_PUBLIC_WC_PROJECT_ID (extension wallets work without it).
+- **BLOCKER: no Vercel auth on this VM** — `vercel status` = not_connected, no VERCEL_TOKEN, no ~/.vercel. The MCP OAuth flow needs the user to open https://agent.meta.ai/connectors/connect/vercel and approve, or `vercel login` in a browser. After auth: link the project (Root Directory `web`, import from GitHub sarjanacrypto10/aevum-agentpay), set the env vars above, deploy, then verify GET /api/relay-allowance returns enabled:true + the relayer address and /allowance shows grant 0 (spent 2.0/5.0). Then add the live URL to README + the DoraHacks build.
+- README: Roadmap + Business model sections added 1 Dec (commit below); live URL to be added once deployed.
+
 ## Gasless payment on testnet — DONE 28 Nov 2026 ~15:19 WIB
 - Invoice 2 (1 tUSD8 to payee1, grant 0) created on-chain
   (tx 0x729c93236b24efa4c6b5714939d2bb80e2d9dc431866419b6edafa5930e9f1ce, block 0x420bd1).
